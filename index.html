@@ -525,7 +525,7 @@ scroll-behavior:auto!important;
 <section class="hero" id="home">
 <div class="hero-content">
 <div class="hero-key" aria-hidden="true">🔑</div>
-<div class="eyebrow">NEXUS — NATIONWIDE EDITION</div>
+<div class="eyebrow">WIZECITY — NATIONWIDE EDITION</div>
 <h1>EVERY CITY <span>IS A GAME.</span></h1>
 <p>Every Business Is an Adventure.</p>
 <p style="color:var(--gold);font-weight:700">
@@ -1561,7 +1561,8 @@ return ["north","northeast","east","southeast","south","southwest","west","north
 
 const OVERPASS_ENDPOINTS=[
 "https://overpass-api.de/api/interpreter",
-"https://overpass.kumi.systems/api/interpreter"
+"https://overpass.kumi.systems/api/interpreter",
+"https://overpass.private.coffee/api/interpreter"
 ];
 
 function classify(tags){
@@ -1632,41 +1633,22 @@ return results.sort((a,b)=>a.distance-b.distance);
 
 async function queryBusinesses(location,miles){
 const radius=Math.round(miles*1609.344);
-const around="(around:"+radius+","+location.lat+","+location.lon+")";
-
-const query=`
-[out:json][timeout:18];
-(
-nwr["shop"]["name"]${around};
-nwr["amenity"~"^(restaurant|cafe|fast_food|ice_cream|cinema|theatre|arts_centre|library|marketplace)$"]["name"]${around};
-nwr["tourism"~"^(museum|attraction|gallery|viewpoint|hotel|aquarium|zoo)$"]["name"]${around};
-nwr["historic"]["name"]${around};
-nwr["leisure"~"^(park|garden|sports_centre)$"]["name"]${around};
-);
-out center tags 600;
-`;
-
+const around=`(around:${radius},${location.lat},${location.lon})`;
+const query=`[out:json][timeout:15];(
+ nwr["shop"]["name"]${around};
+ nwr["amenity"~"^(restaurant|cafe|fast_food|ice_cream|cinema|theatre|library|marketplace)$"]["name"]${around};
+ nwr["tourism"~"^(museum|attraction|gallery|viewpoint|hotel|aquarium|zoo)$"]["name"]${around};
+ nwr["leisure"~"^(park|garden|sports_centre)$"]["name"]${around};
+ nwr["historic"]["name"]${around};
+);out center 100;`;
 let lastError;
-
 for(const endpoint of OVERPASS_ENDPOINTS){
 try{
-const data=await fetchJSON(endpoint,{
-method:"POST",
-headers:{
-"Content-Type":"application/x-www-form-urlencoded;charset=UTF-8"
-},
-body:new URLSearchParams({data:query}).toString()
-},23000);
-
-if(!Array.isArray(data.elements))throw new Error("Invalid directory response.");
-if(data.remark&&!data.elements.length)throw new Error("Directory query incomplete.");
-
+const data=await fetchJSON(endpoint+"?data="+encodeURIComponent(query),{},20000);
+if(!Array.isArray(data.elements)||(data.remark&&!data.elements.length))throw new Error("Incomplete directory response");
 return normalizePOIs(data.elements,location);
-}catch(e){
-lastError=e;
+}catch(e){lastError=e;}
 }
-}
-
 throw lastError||new Error("Business service unavailable.");
 }
 
@@ -1681,41 +1663,30 @@ return result;
 
 async function discoverBusinesses(location,force=false){
 const cacheKey=location.lat.toFixed(3)+","+location.lon.toFixed(3);
-const cached=poiCache.get(cacheKey);
-
-if(!force&&cached&&Date.now()-cached.time<600000){
-return cached.items.map(p=>({...p,searched:false}));
-}
-
-let best=[];
-let successes=0;
-
-for(const radius of [1,5,15,50]){
-setStatus("Discovering businesses within "+radius+" miles of "+location.label+"...");
-
+const storageKey="wizecity_pois_v2_"+cacheKey;
+let cached=poiCache.get(cacheKey);
+try{if(!cached)cached=JSON.parse(localStorage.getItem(storageKey)||"null");}catch(e){}
+const usable=cached&&Array.isArray(cached.items)&&cached.items.length&&Date.now()-cached.time<7*86400000;
+if(!force&&usable&&Date.now()-cached.time<3600000)return cached.items.map(p=>({...p,searched:false}));
+let best=[],successes=0;
+for(const radius of [0.5,2,5,15,50]){
+setStatus("Discovering real locations within "+radius+" miles of "+location.label+"...");
 try{
 const results=await queryBusinesses(location,radius);
 successes++;
 if(results.length>best.length)best=results;
 if(best.length>=12)break;
-}catch(e){
-log("The "+radius+"-mile directory search was unavailable.");
-if(!successes&&!best.length)break;
+}catch(e){log("Directory search at "+radius+" miles unavailable.");}
 }
-}
-
 if(!best.length){
-if(!successes)throw new Error("Live business directory is temporarily unavailable.");
+if(usable){log("Using previously retrieved map listings; details may have changed.");return cached.items.map(p=>({...p,searched:false}));}
+if(!successes)throw new Error("Public map servers did not respond. Retry live search or choose another city.");
 return [];
 }
-
 const selected=shuffled(best.slice(0,100)).slice(0,30);
-
-poiCache.set(cacheKey,{
-time:Date.now(),
-items:selected
-});
-
+const record={time:Date.now(),items:selected};
+poiCache.set(cacheKey,record);
+try{localStorage.setItem(storageKey,JSON.stringify(record));}catch(e){}
 return selected.map(p=>({...p,searched:false}));
 }
 
@@ -1775,7 +1746,8 @@ setStatus("No mapped businesses were found. Try a nearby city or Practice Mode."
 showModal("No Business Data",
 "No named locations were returned. You can choose another city or start a clearly fictional practice quest.",
 [
-{label:"Start Practice Quest",run:()=>{closeModal();startPractice(location);},style:"primary"}
+{label:"Retry Live Search",run:()=>{closeModal();beginLocation(location);},style:"primary"},
+{label:"Start Practice Quest",run:()=>{closeModal();startPractice(location);}}
 ]);
 return;
 }
@@ -1783,9 +1755,10 @@ return;
 setupQuest(location,pois,false);
 setStatus("Quest ready in "+location.label+". "+pois.length+" mapped locations loaded.");
 }catch(e){
-setStatus(e.message+" You can still play in Practice Mode.");
+setStatus(e.message+" Retry live search or choose another city.");
 showModal("Directory Unavailable",e.message,[
-{label:"Play Practice Mode",run:()=>{closeModal();startPractice(location);},style:"primary"}
+{label:"Retry Live Search",run:()=>{closeModal();beginLocation(location);},style:"primary"},
+{label:"Play Practice Mode",run:()=>{closeModal();startPractice(location);}}
 ]);
 }finally{
 setBusy(false);
